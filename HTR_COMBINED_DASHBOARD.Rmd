@@ -1,0 +1,310 @@
+---
+title: "Untitled"
+output: html_document
+date: "2024-01-23"
+runtime: shiny
+---
+
+```{r, echo=FALSE,message=FALSE, warning=FALSE}
+
+# Load the necessary libraries
+library(shiny)
+library(shinydashboard)
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+library(scales)
+library(readxl)
+
+# Define UI
+ui <- dashboardPage(
+    dashboardHeader(title = "My Dashboard"),
+    dashboardSidebar(
+        sidebarMenu(
+            selectInput("selected_var", "Select Variable", choices = NULL),
+            checkboxGroupInput("selected_levels", "Select Levels", choices = NULL, selected = NULL),
+            downloadButton("download_report", "Download Report")  # Add the download button here
+        )
+    ),
+    dashboardBody( 
+        tags$meta(name="viewport", content="width=device-width, initial-scale=1"),
+        tags$head(tags$style(HTML("
+            .container-fluid {
+                margin-left: 0 !important;
+            }
+        "))),
+
+        fluidRow(
+            box(plotOutput("plot"), width = 12),
+            box(uiOutput("table"), width = 12) # Change this line from tableOutput to uiOutput
+        )))
+
+
+# Define Server Logic
+server <- function(input, output, session) {
+    
+    # Load Data and Create Mapping
+# Read the data
+df <- read_excel("od_20240122_hrt_weighted_reportmaterials_9c81f221-b447-49c6-91f8-69854b83511f.xlsx", sheet = 3)
+df2 <- read_excel("od_20240122_hrt_weighted_reportmaterials_9c81f221-b447-49c6-91f8-69854b83511f.xlsx", sheet = 5)
+df3<-read_excel("od_20240122_hrt_weighted_reportmaterials_9c81f221-b447-49c6-91f8-69854b83511f.xlsx", sheet = 6)
+
+
+# Pre-processing steps
+df2 <- df2 %>% filter(!`FIELD NAME` %in% c("DATE_TYPE","REGION","GET_INFO","DEVICE_ANIMAL"))
+df3 <- df3 %>% filter(!Columns %in% c("DATE_TYPE","REGION","GET_INFO","DEVICE_ANIMAL"))
+
+    
+
+# Processing RACE in df_original
+df<- df %>%
+  mutate(
+    RACE = case_when(
+      #`RACE [7]` == "Yes" ~ "Prefer not to answer",
+      `RACE [1]` == "Yes" & all_of(paste0("RACE [", 2:6, "]")) != "Yes" ~ "American Indian / Alaskan Native",
+      `RACE [2]` == "Yes" & all_of(paste0("RACE [", c(1, 3:6), "]")) != "Yes" ~ "Black / African-American",
+      `RACE [3]` == "Yes" & all_of(paste0("RACE [", c(1:2, 4:6), "]")) != "Yes" ~ "Asian",
+      `RACE [4]` == "Yes" & all_of(paste0("RACE [", 1:3, 5:6, "]")) != "Yes" ~ "White",
+      `RACE [5]` == "Yes" & all_of(paste0("RACE [", 1:4, 6, "]")) != "Yes" ~ "Native Hawaiian / Pacific Islander",
+      `RACE [6]` == "Yes" & all_of(paste0("RACE [", 1:5, "]")) != "Yes" ~ "Hispanic / Latino",
+      TRUE ~ "Other"
+    )) %>% select(-DATE_TYPE)
+
+####saco variable
+
+# Creating new rows for df3
+new_rows <- tibble(
+  `S No` = rep(NA, 6),
+  Columns = paste0("RACE [", 1:6, "]"),
+  `Want Table and Chart?` = rep("Linked Weight Factor", 6))
+
+df3 <- bind_rows(df3, new_rows)
+    
+
+df3 <- df3 %>% filter(!Columns %in% c("RACE [1]","RACE [2]","RACE [3]","RACE [4]","RACE [5]","RACE [6]","RACE [7]"))
+
+  mapping <- setNames(as.character(df2[[2]]), as.character(df2[[1]]))
+  mapping <- mapping[!names(mapping) %in% c("LINKED_WGHT_FCTR", "UNLINKED_WGHT_FCTR")]
+    
+  columns_to_include <- df3 %>% filter(!is.na(`Want Table and Chart?`)) %>% select(Columns) %>% as_vector()
+
+columns_to_include <- ifelse(columns_to_include %in% names(mapping), mapping[columns_to_include], columns_to_include)
+
+names(df) <- ifelse(names(df) %in% names(mapping), mapping[names(df)], names(df))
+
+weight_factors <- df3 %>% filter(!is.na(`Want Table and Chart?`)) %>% select(4) %>%
+  mutate(`Want Table and Chart?`=ifelse(`Want Table and Chart?`=="Linked Weight Factor","LINKED_WGHT_FCTR","UNLINKED_WGHT_FCTR")) %>% as_vector()
+    
+df<- df %>%
+select(-3)
+
+    # Update choices for selectInput dynamically
+    updateSelectInput(session, "selected_var", choices = columns_to_include)
+    
+    
+###NIVELES
+    
+level_mappings <- list(
+  "On average, how often do you use public transportation in the Hampton Roads area?" = c("First time", "Once per week", "2 days per week", "3 days per week", "4 days per week", "5 days per week", "6 days per week", "7 days per week", "At least once per month", "A few times per year"),
+  "On average, how often did you use transit before the Pandemic?" = c("Didn't use transit", "Once per week", "2 days per week", "3 days per week", "4 days per week", "5 days per week", "6 days per week", "7 days per week", "At least once per month", "A few times per year"),
+  "How many vehicles (cars, trucks, or motorcycles) are available to your household?" = c("None (0)", "One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or more (10+)", "Refused/No Answer", "-"),
+  "Including YOU, how many people live in your household?" = c("One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or More (10+)", "-"),
+  "Including YOU, how many people at least age 16 in your household are employed full or part-time?" = c("None (0)", "One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or More (10+)", "Refused/No Answer"),
+  "What is your age?" = c("15 and under", "16 - 17", "18 - 24", "25 - 34", "35 - 44", "45 - 54", "55 - 64", "65 - 84", "85 and over", "Prefer not to answer"),
+  "Which of the following BEST describes your TOTAL ANNUAL HOUSEHOLD INCOME in 2022 before taxes?" = c("Less than $10,000", "$10,000 - $14,999", "$15,000 - $24,999", "$25,000 - $34,999", "$35,000 - $49,999", "$50,000 - $74,999", "$75,000 or more", "Refused/No Answer")
+)
+    
+    
+    
+observe({
+    var_levels <- unique(df[[input$selected_var]])
+    var_levels <- var_levels[!is.na(var_levels)]
+
+    # Reorder based on level_mappings if applicable
+    if (input$selected_var %in% names(level_mappings)) {
+        ordered_levels <- level_mappings[[input$selected_var]]
+        var_levels <- ordered_levels[ordered_levels %in% var_levels]
+    }
+
+    updateCheckboxGroupInput(session, "selected_levels", choices = var_levels, selected = var_levels)
+})
+
+
+
+    
+    
+    # Reactive Plot and Table based on selected variable
+    output$plot <- renderPlot({
+        column <- input$selected_var
+        weight_factor <- weight_factors[columns_to_include == column]
+        
+        # Data Pre-processing
+df_filtered <- df %>%
+    filter(!is.na(.data[[column]]) & .data[[column]] %in% input$selected_levels)
+        weighted_percentages_df <- df_filtered %>%
+            group_by(.data[[column]]) %>%
+            summarise(weight_sum = sum(.data[[weight_factor]], na.rm = TRUE)) %>%
+           mutate(weighted_percentage = round((weight_sum / sum(weight_sum)) * 100, 2)) %>% 
+            select(-weight_sum)
+        
+        # Rearrange levels for specific columns
+set_ordered_levels <- function(data, column, levels) {
+  data[[column]] <- factor(data[[column]], levels = levels)
+  data %>% arrange(match(data[[column]], levels))
+}
+
+# Define custom order levels for specific columns
+
+level_mappings <- list(
+  "On average, how often do you use public transportation in the Hampton Roads area?" = rev(c("First time", "Once per week", "2 days per week", "3 days per week", "4 days per week", "5 days per week", "6 days per week", "7 days per week", "At least once per month", "A few times per year")),
+  "On average, how often did you use transit before the Pandemic?" = rev(c("Didn't use transit", "Once per week", "2 days per week", "3 days per week", "4 days per week", "5 days per week", "6 days per week", "7 days per week", "At least once per month", "A few times per year")),
+  "How many vehicles (cars, trucks, or motorcycles) are available to your household?" = rev(c("None (0)", "One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or more (10+)", "Refused/No Answer", "-")),
+  "Including YOU, how many people live in your household?" = rev(c("One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or More (10+)", "-")),
+  "Including YOU, how many people at least age 16 in your household are employed full or part-time?" = rev(c("None (0)", "One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or More (10+)", "Refused/No Answer")),
+  "What is your age?" = rev(c("15 and under", "16 - 17", "18 - 24", "25 - 34", "35 - 44", "45 - 54", "55 - 64", "65 - 84", "85 and over", "Prefer not to answer")),
+  "Which of the following BEST describes your TOTAL ANNUAL HOUSEHOLD INCOME in 2022 before taxes?" = rev(c("Less than $10,000", "$10,000 - $14,999", "$15,000 - $24,999", "$25,000 - $34,999", "$35,000 - $49,999", "$50,000 - $74,999", "$75,000 or more", "Refused/No Answer"))
+)
+
+
+if (column %in% names(level_mappings)) {
+  weighted_percentages_df <- set_ordered_levels(weighted_percentages_df, column, level_mappings[[column]])
+}
+        # Plot
+        ggplot(weighted_percentages_df, aes(x = .data[[column]], y = weighted_percentage)) +
+            geom_bar(stat = "identity", fill = "skyblue", alpha = 0.7) +
+            theme_minimal() +
+            labs(title = NULL, x = NULL, y = NULL) +
+            theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 10)) +
+            scale_y_continuous(labels = function(x) paste0(round(x, 2), "%"))+coord_flip()
+    })
+    
+output$table <- renderUI({
+    column <- input$selected_var
+    weight_factor <- weight_factors[columns_to_include == column]
+    
+    # Data Pre-processing
+    df_filtered <- df %>%
+        filter(!is.na(.data[[column]]) & .data[[column]] %in% input$selected_levels)
+    
+level_mappings <- list(
+  "On average, how often do you use public transportation in the Hampton Roads area?" = c("First time", "Once per week", "2 days per week", "3 days per week", "4 days per week", "5 days per week", "6 days per week", "7 days per week", "At least once per month", "A few times per year"),
+  "On average, how often did you use transit before the Pandemic?" = c("Didn't use transit", "Once per week", "2 days per week", "3 days per week", "4 days per week", "5 days per week", "6 days per week", "7 days per week", "At least once per month", "A few times per year"),
+  "How many vehicles (cars, trucks, or motorcycles) are available to your household?" = c("None (0)", "One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or more (10+)", "Refused/No Answer", "-"),
+  "Including YOU, how many people live in your household?" = c("One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or More (10+)", "-"),
+  "Including YOU, how many people at least age 16 in your household are employed full or part-time?" = c("None (0)", "One (1)", "Two (2)", "Three (3)", "Four (4)", "Five (5)", "Six (6)", "Seven (7)", "Eight (8)", "Nine (9)", "Ten or More (10+)", "Refused/No Answer"),
+  "What is your age?" = c("15 and under", "16 - 17", "18 - 24", "25 - 34", "35 - 44", "45 - 54", "55 - 64", "65 - 84", "85 and over", "Prefer not to answer"),
+  "Which of the following BEST describes your TOTAL ANNUAL HOUSEHOLD INCOME in 2022 before taxes?" = c("Less than $10,000", "$10,000 - $14,999", "$15,000 - $24,999", "$25,000 - $34,999", "$35,000 - $49,999", "$50,000 - $74,999", "$75,000 or more", "Refused/No Answer")
+)
+
+
+    # Rearrange levels if the column is in level_mappings
+    if (column %in% names(level_mappings)) {
+        ordered_levels <- level_mappings[[column]]
+        df_filtered[[column]] <- factor(df_filtered[[column]], levels = ordered_levels)
+        df_filtered <- df_filtered %>% arrange(match(df_filtered[[column]], ordered_levels))
+    }
+
+    weighted_percentages_df <- df_filtered %>%
+        group_by(.data[[column]]) %>%
+        summarise(weight_sum = sum(.data[[weight_factor]], na.rm = TRUE)) %>%
+        mutate(weighted_percentage = round((weight_sum / sum(weight_sum)) * 100, 2)) %>%
+        select(-weight_sum)
+
+    # Table
+    table <- weighted_percentages_df %>%
+        kable("html", caption = "Weighted Percentages Table", col.names = c(column, "Weighted Percentage (%)")) %>%
+        kable_styling("striped", full_width = F)
+    
+    HTML(table) # Use HTML() to render the table as HTML
+})
+
+
+
+output$download_report <- downloadHandler(
+    filename = function() {
+        paste("dashboard_report", Sys.Date(), ".docx", sep = "")
+    },
+    content = function(file) {
+        library(officer)
+        library(flextable)
+        library(ggplot2)
+
+        column <- input$selected_var
+        weight_factor <- weight_factors[columns_to_include == column]
+
+        df_filtered <- df %>%
+            filter(!is.na(.data[[column]]) & .data[[column]] %in% input$selected_levels)
+
+        # Reorder levels based on level_mappings if applicable for the plot
+        if (column %in% names(level_mappings)) {
+            reversed_levels <- rev(level_mappings[[column]])
+            df_filtered[[column]] <- factor(df_filtered[[column]], levels = reversed_levels)
+            df_filtered <- df_filtered %>% arrange(match(df_filtered[[column]], reversed_levels))
+        }
+
+        weighted_percentages_df <- df_filtered %>%
+            group_by(.data[[column]]) %>%
+            summarise(weight_sum = sum(.data[[weight_factor]], na.rm = TRUE)) %>%
+            mutate(weighted_percentage = round((weight_sum / sum(weight_sum)) * 100, 2)) %>%
+            select(-weight_sum)
+
+        # Generate the ggplot object
+        g <- ggplot(weighted_percentages_df, aes(y = weighted_percentage, x = .data[[column]])) +
+            geom_bar(stat = "identity", fill = "skyblue", alpha = 0.7) +
+            theme_minimal() +
+            labs(y = NULL, x = "Weighted Percentage (%)") +
+            coord_flip()
+
+        ggsave("temp_plot.png", plot = g, device = "png", width = 10, height = 6)
+
+        # Create a Word document
+        doc <- read_docx()
+
+        # Add title to the document
+        doc <- doc %>% body_add_par(as.character(input$selected_var), style = "heading 1")
+
+        # Add the plot image to the document
+        doc <- doc %>% body_add_img(src = "temp_plot.png", width = 5, height = 4)
+
+        # Prepare data for the table with original order
+        weighted_percentages_df_table <- df_filtered %>%
+            group_by(.data[[column]]) %>%
+            summarise(weight_sum = sum(.data[[weight_factor]], na.rm = TRUE)) %>%
+            mutate(weighted_percentage = round((weight_sum / sum(weight_sum)) * 100, 2)) %>%
+            select(-weight_sum)
+
+        # Reset to original order for the table
+        if (column %in% names(level_mappings)) {
+            original_ordered_levels <- level_mappings[[column]]
+            weighted_percentages_df_table[[column]] <- factor(weighted_percentages_df_table[[column]], levels = original_ordered_levels)
+            weighted_percentages_df_table <- weighted_percentages_df_table %>% arrange(match(weighted_percentages_df_table[[column]], original_ordered_levels))
+        }
+
+        # Create flextable with the original ordered levels for the table
+        ft <- flextable(weighted_percentages_df_table) %>%
+            width(j = 1, width = 2) %>%
+            width(j = 2, width = 2)
+
+        # Add the flextable to the document
+        doc <- doc %>% body_add_flextable(ft)
+
+        # Save the document
+        print(doc, target = file)
+
+        # Remove the temporary plot image
+        unlink("temp_plot.png")
+    }
+)
+
+
+}
+
+# Run the application
+shinyApp(ui = ui, server = server, options = list(height = 1080, width = 1080))
+
+```
+
+
+
+
+
